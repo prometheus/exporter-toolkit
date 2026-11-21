@@ -24,6 +24,8 @@ import (
 
 	"github.com/alecthomas/kingpin/v2"
 	"github.com/prometheus/common/promslog"
+
+	"github.com/prometheus/exporter-toolkit/web"
 )
 
 func TestParseRejectsNegativeMaxRequests(t *testing.T) {
@@ -94,11 +96,21 @@ func TestNewServerRegistersMetricsAndLandingPage(t *testing.T) {
 		Name:           "test_exporter",
 		Description:    "test description",
 		DefaultAddress: ":9100",
-		Logger:         promslog.NewNopLogger(),
+		LandingConfig: web.LandingConfig{
+			Links: []web.LandingLinks{
+				{
+					Address: "http://preconfig",
+					Text:    "preconfig",
+				},
+			},
+		},
+		Logger: promslog.NewNopLogger(),
 		MetricsHandler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte("metrics body"))
 		}),
-	})
+	},
+		WithLandingLink("http://example.com", "Example"),
+	)
 
 	if err := tk.parse([]string{"--web.listen-address=:9100"}); err != nil {
 		t.Fatalf("unexpected parse error: %v", err)
@@ -128,8 +140,15 @@ func TestNewServerRegistersMetricsAndLandingPage(t *testing.T) {
 	if landingRec.Code != http.StatusOK {
 		t.Fatalf("unexpected landing status: got %d, want %d", landingRec.Code, http.StatusOK)
 	}
-	if body := landingRec.Body.String(); body == "" || !strings.Contains(body, "Metrics") || !strings.Contains(body, "test description") {
+	body := landingRec.Body.String()
+	if body == "" || !strings.Contains(body, "Metrics") || !strings.Contains(body, "test description") {
 		t.Fatalf("unexpected landing body: %q", body)
+	}
+	if !strings.Contains(body, "http://example.com") {
+		t.Fatalf("landing body missing example link: %q", body)
+	}
+	if !strings.Contains(body, "http://preconfig") {
+		t.Fatalf("landing body missing preconfig link: %q", body)
 	}
 }
 
