@@ -141,14 +141,20 @@ func TestNewServerRegistersMetricsAndLandingPage(t *testing.T) {
 		t.Fatalf("unexpected landing status: got %d, want %d", landingRec.Code, http.StatusOK)
 	}
 	body := landingRec.Body.String()
-	if body == "" || !strings.Contains(body, "Metrics") || !strings.Contains(body, "test description") {
+	if body == "" || !strings.Contains(body, "test description") {
 		t.Fatalf("unexpected landing body: %q", body)
 	}
-	if !strings.Contains(body, "http://example.com") {
-		t.Fatalf("landing body missing example link: %q", body)
+	containsLinks := []string{
+		"Example",
+		"Healthy",
+		"Metrics",
+		"preconfig",
+		"Ready",
 	}
-	if !strings.Contains(body, "http://preconfig") {
-		t.Fatalf("landing body missing preconfig link: %q", body)
+	for _, link := range containsLinks {
+		if !strings.Contains(body, `">`+link+`</a>`) {
+			t.Fatalf("landing body missing example link %s: %q", link, body)
+		}
 	}
 }
 
