@@ -54,6 +54,9 @@ var (
 	// with a route bootstrap serves itself. The root path may be overridden
 	// by a caller-registered route, but the reserved routes may not.
 	errReservedPath = errors.New("route pattern is reserved")
+
+	// ErrMissingName is returned if the exporter is declared with no name slug (i.e. example_exporter)
+	ErrMissingName = errors.New("exporter name slug missing")
 )
 
 // Liveness and readiness probes. They answer OK whenever the server is up,
@@ -218,6 +221,7 @@ type Runner struct {
 	bootstrap *Bootstrap
 
 	landingLinks []web.LandingLinks
+	name         string
 }
 
 // RunnerOption provides a functional option for Runner.
@@ -240,6 +244,7 @@ func New(c Config, options ...RunnerOption) *Runner {
 	t := &Runner{
 		app:                   app,
 		provided:              c,
+		name:                  c.Name,
 		Logger:                c.Logger,
 		LandingConfig:         c.LandingConfig,
 		MetricsHandler:        c.MetricsHandler,
@@ -272,9 +277,6 @@ func New(c Config, options ...RunnerOption) *Runner {
 		promslogflag.AddFlags(app, t.logConfig)
 	}
 
-	if c.Name != "" {
-		app.Version(version.Print(c.Name))
-	}
 	app.HelpFlag.Short('h')
 
 	for _, o := range options {
@@ -291,8 +293,19 @@ func WithLandingLink(address, text string) RunnerOption {
 	}
 }
 
+// WithName sets the name of the exporter.
+func WithName(n string) RunnerOption {
+	return func(s *Runner) {
+		s.name = n
+	}
+}
+
 // parse parses the provided arguments and resolves the derived bootstrap state.
 func (t *Runner) parse(args []string) error {
+	if t.name == "" {
+		return ErrMissingName
+	}
+	t.app.Version(version.Print(t.name))
 	if _, err := t.app.Parse(args); err != nil {
 		return err
 	}
@@ -339,10 +352,11 @@ func (t *Runner) runWithArgs(args []string) error {
 	if err != nil {
 		return err
 	}
-	if t.provided.Name != "" {
-		t.Logger.Info("Starting "+t.provided.Name, "version", version.Info())
-		t.Logger.Info("Build context", "build_context", version.BuildContext())
+	if t.name == "" {
+		return ErrMissingName
 	}
+	t.Logger.Info("Starting "+t.name, "version", version.Info())
+	t.Logger.Info("Build context", "build_context", version.BuildContext())
 	return web.ListenAndServe(server, t.FlagConfig, t.Logger)
 }
 
@@ -435,7 +449,7 @@ func okHandler(w http.ResponseWriter, _ *http.Request) {
 func (t *Runner) defaultLandingConfig() web.LandingConfig {
 	landingConfig := t.LandingConfig
 	if landingConfig.Name == "" {
-		landingConfig.Name = t.provided.Name
+		landingConfig.Name = t.name
 	}
 	if landingConfig.Description == "" {
 		landingConfig.Description = t.provided.Description
