@@ -28,7 +28,7 @@ import (
 	"github.com/prometheus/exporter-toolkit/web"
 )
 
-func TestParseRejectsNegativeMaxRequests(t *testing.T) {
+func TestParseRejectsMissingName(t *testing.T) {
 	tk := New(Config{
 		App:            kingpin.New("test", ""),
 		DefaultAddress: ":9100",
@@ -37,8 +37,23 @@ func TestParseRejectsNegativeMaxRequests(t *testing.T) {
 	})
 
 	err := tk.parse([]string{"--web.max-requests=-1", "--web.listen-address=:9100"})
-	if err == nil {
-		t.Fatal("expected error, got nil")
+	if !errors.Is(err, ErrMissingName) {
+		t.Fatalf("expected ErrMissingName, got %s", err)
+	}
+}
+
+func TestParseRejectsNegativeMaxRequests(t *testing.T) {
+	tk := New(Config{
+		App:            kingpin.New("test", ""),
+		DefaultAddress: ":9100",
+		Logger:         promslog.NewNopLogger(),
+		Name:           "test_exporter",
+		MetricsHandler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
+	})
+
+	err := tk.parse([]string{"--web.max-requests=-1", "--web.listen-address=:9100"})
+	if !errors.Is(err, errNegativeMaxRequests) {
+		t.Fatalf("expected errNegativeMaxRequests, got %s", err)
 	}
 }
 
@@ -51,7 +66,9 @@ func TestResolveMetricsHandlerRejectsMultipleSources(t *testing.T) {
 		MetricsHandlerFactory: func(*Bootstrap) (http.Handler, error) {
 			return http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil
 		},
-	})
+	},
+		WithName("test_exporter"),
+	)
 
 	if err := tk.parse([]string{"--web.listen-address=:9100"}); err != nil {
 		t.Fatalf("unexpected parse error: %v", err)
@@ -67,6 +84,7 @@ func TestResolveMetricsHandlerFactoryReceivesParsedBootstrap(t *testing.T) {
 		App:            kingpin.New("test", ""),
 		DefaultAddress: ":9100",
 		Logger:         promslog.NewNopLogger(),
+		Name:           "test_exporter",
 		MetricsHandlerFactory: func(b *Bootstrap) (http.Handler, error) {
 			got = *b
 			return http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil
@@ -201,6 +219,7 @@ func TestNewServerAllowsRootRouteOverride(t *testing.T) {
 		App:            kingpin.New("test", ""),
 		DefaultAddress: ":9100",
 		Logger:         promslog.NewNopLogger(),
+		Name:           "test_exporter",
 		MetricsHandlerFactory: func(b *Bootstrap) (http.Handler, error) {
 			b.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = w.Write([]byte("custom root"))
@@ -252,6 +271,7 @@ func TestNewServerReadHeaderTimeout(t *testing.T) {
 				App:               kingpin.New("test", ""),
 				DefaultAddress:    ":9100",
 				Logger:            promslog.NewNopLogger(),
+				Name:              "test_exporter",
 				ReadHeaderTimeout: tc.configured,
 				MetricsHandler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					w.WriteHeader(http.StatusOK)
@@ -378,6 +398,7 @@ func TestNewServerRejectsReservedRoutes(t *testing.T) {
 			App:            kingpin.New("test", ""),
 			DefaultAddress: ":9100",
 			Logger:         promslog.NewNopLogger(),
+			Name:           "test_exporter",
 			MetricsHandlerFactory: func(b *Bootstrap) (http.Handler, error) {
 				b.HandleFunc(pattern, func(http.ResponseWriter, *http.Request) {})
 				return http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil
