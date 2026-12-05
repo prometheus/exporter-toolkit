@@ -279,6 +279,8 @@ func (t *Runner) parse(args []string) error {
 
 // Run parses os.Args and starts serving the configured exporter endpoints.
 // It returns nil once SIGINT or SIGTERM has shut the server down gracefully.
+// Shutdown waits for active requests to finish, with no time limit. A second
+// SIGINT or SIGTERM during shutdown kills the process.
 func (t *Runner) Run() error {
 	return t.runWithArgs(os.Args[1:])
 }
