@@ -263,7 +263,8 @@ func New(c Config, options ...RunnerOption) *Runner {
 		).Default("true").Bool(),
 	}
 
-	if c.Registry == nil {
+	t.Registry = c.Registry
+	if t.Registry == nil {
 		t.Registry = prometheus.NewRegistry()
 	}
 

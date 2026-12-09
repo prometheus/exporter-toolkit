@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/alecthomas/kingpin/v2"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/promslog"
 
 	"github.com/prometheus/exporter-toolkit/web"
@@ -87,6 +88,34 @@ func TestResolveMetricsHandlerFactoryReceivesParsedBootstrap(t *testing.T) {
 	}
 	if got.MetricsPath != "/metrics" {
 		t.Fatalf("unexpected metrics path: got %q, want %q", got.MetricsPath, "/metrics")
+	}
+}
+
+func TestNewUsesProvidedRegistry(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	var got *prometheus.Registry
+	tk := New(Config{
+		App:            kingpin.New("test", ""),
+		DefaultAddress: ":9100",
+		Logger:         promslog.NewNopLogger(),
+		Registry:       reg,
+		MetricsHandlerFactory: func(b *Bootstrap) (http.Handler, error) {
+			got = b.Registry
+			return http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil
+		},
+	})
+
+	if tk.Registry != reg {
+		t.Fatalf("unexpected runner registry: got %p, want provided registry %p", tk.Registry, reg)
+	}
+	if err := tk.parse([]string{"--web.listen-address=:9100"}); err != nil {
+		t.Fatalf("unexpected parse error: %v", err)
+	}
+	if _, err := tk.resolveMetricsHandler(); err != nil {
+		t.Fatalf("unexpected handler resolution error: %v", err)
+	}
+	if got != reg {
+		t.Fatalf("unexpected bootstrap registry: got %p, want provided registry %p", got, reg)
 	}
 }
 
