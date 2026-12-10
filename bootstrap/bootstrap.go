@@ -398,6 +398,10 @@ func (t *Runner) newServer(metricsHandler http.Handler) (*http.Server, error) {
 
 	if metricsPath != "/" && !rootOverridden {
 		landingConfig := t.LandingConfig
+		if !t.EnablePprof {
+			// Don't link to profiling endpoints that are not served.
+			landingConfig.Profiling = "false"
+		}
 		landingConfig.Links = append(landingConfig.Links,
 			web.LandingLinks{
 				Address: metricsPath,

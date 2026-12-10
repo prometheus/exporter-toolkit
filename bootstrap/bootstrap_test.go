@@ -425,19 +425,20 @@ func TestNewServerRejectsReservedRoutes(t *testing.T) {
 	}
 }
 
-// TestNewServerPprof checks the profiling endpoints are served by default and
-// removed by --no-web.enable-pprof.
+// TestNewServerPprof checks the profiling endpoints and the landing page links
+// to them are served by default and removed by --no-web.enable-pprof.
 func TestNewServerPprof(t *testing.T) {
 	factory := func(*Bootstrap) (http.Handler, error) {
 		return http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil
 	}
 	for _, tc := range []struct {
-		name string
-		args []string
-		want int
+		name      string
+		args      []string
+		want      int
+		wantLinks bool
 	}{
-		{"enabled by default", nil, http.StatusOK},
-		{"disabled", []string{"--no-web.enable-pprof"}, http.StatusNotFound},
+		{"enabled by default", nil, http.StatusOK, true},
+		{"disabled", []string{"--no-web.enable-pprof"}, http.StatusNotFound, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := runnerForFactory(t, factory, tc.args...)
@@ -452,6 +453,9 @@ func TestNewServerPprof(t *testing.T) {
 			server.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 			if rec.Code != http.StatusOK {
 				t.Errorf("GET /: got %d, want %d", rec.Code, http.StatusOK)
+			}
+			if got := strings.Contains(rec.Body.String(), "debug/pprof/"); got != tc.wantLinks {
+				t.Errorf("GET /: landing page links to /debug/pprof/: got %t, want %t", got, tc.wantLinks)
 			}
 		})
 	}
