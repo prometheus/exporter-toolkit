@@ -123,6 +123,16 @@ http_server_config:
     # domain and subdomains over HTTPS.
     # https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Strict-Transport-Security
     [ Strict-Transport-Security: <string> ] ]
+  # URL paths that are served without basic authentication and without a
+  # client certificate. This lets a probe that can do neither, such as the
+  # kubelet or a load balancer, reach endpoints like /-/healthy and /-/ready
+  # while the rest of the server stays protected. See "Anonymous paths" below.
+  #
+  # Each entry must start with '/'. A request matches an entry only when its
+  # path is identical to it: /-/healthy does not match /-/healthy/ or
+  # /-/healthy/x. The default is empty, so every path is protected.
+  [ anonymous_paths:
+    [ - <string> ] ]
 
 # Usernames and hashed passwords that have full access to the web
 # server via basic authentication. If empty, no basic authentication is
@@ -140,6 +150,52 @@ rate_limit:
 ```
 
 [A sample configuration file](web-config.yml) is provided.
+
+## Anonymous paths
+
+By default every path of the server needs the credentials that the
+configuration asks for. `anonymous_paths` lists the exceptions, for example
+the health and readiness endpoints of an exporter that is probed by a
+component that has neither a password nor a client certificate:
+
+```yaml
+tls_server_config:
+  cert_file: server.crt
+  key_file: server.key
+  client_auth_type: RequireAndVerifyClientCert
+  client_ca_file: clients.pem
+
+http_server_config:
+  anonymous_paths:
+    - /-/healthy
+    - /-/ready
+
+basic_auth_users:
+  alice: $2y$10$mDwo.lAisC94iLAyP81MCesa29IzH37oigHC/42V2pdJlUprsJPze
+```
+
+With this file `/-/healthy` and `/-/ready` answer anyone. Every other path
+needs a client certificate that the CA trusts, and the password of `alice`.
+
+Things to know:
+
+* The list is not limited to health checks. Whatever it holds is served to
+  anyone who can reach the port, so keep it to endpoints that are safe to
+  expose.
+* Paths are matched exactly, as sent by the client. Prefixes, trailing slashes,
+  `.` and `..` segments, and encoded slashes (`%2F`) never match an entry.
+* When `client_auth_type` is `RequireAndVerifyClientCert` or
+  `RequireAnyClientCert` (or its legacy alias `RequireClientCert`) and the
+  list is not empty, the server lets clients without a certificate finish the
+  TLS handshake and decides per request. A request without a certificate for
+  any other path is answered with `403 Forbidden`.
+* A certificate that a client does send is still checked during the handshake,
+  as it would be without `anonymous_paths`. A client that presents a
+  certificate from an unknown CA, or one that does not match
+  `client_allowed_sans`, is refused on every path, anonymous ones included.
+* The file is read on every request, like the rest of the configuration, so
+  changes to the list apply without a restart. A connection that is already
+  open follows the new list on its next request.
 
 ## About bcrypt
 
