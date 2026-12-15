@@ -24,6 +24,7 @@ import (
 	"net/http/pprof"
 	"os"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -381,6 +382,7 @@ func (t *Runner) newServer(metricsHandler http.Handler) (*http.Server, error) {
 
 	reserved := []string{metricsPath, healthyPattern, readyPattern}
 	rootOverridden := false
+	callerPprof := false
 	if t.bootstrap != nil {
 		for _, r := range t.bootstrap.routes {
 			if slices.Contains(reserved, r.pattern) {
@@ -389,6 +391,9 @@ func (t *Runner) newServer(metricsHandler http.Handler) (*http.Server, error) {
 			if r.pattern == "/" {
 				rootOverridden = true
 			}
+			if strings.Contains(r.pattern, "/debug/pprof/") {
+				callerPprof = true
+			}
 			mux.Handle(r.pattern, r.handler)
 		}
 	}
@@ -396,7 +401,8 @@ func (t *Runner) newServer(metricsHandler http.Handler) (*http.Server, error) {
 	mux.HandleFunc(healthyPattern, okHandler)
 	mux.HandleFunc(readyPattern, okHandler)
 
-	if metricsPath != "/" && !rootOverridden {
+	landingPageEnabled := metricsPath != "/" && !rootOverridden
+	if landingPageEnabled {
 		landingConfig := t.LandingConfig
 		landingConfig.Links = append(landingConfig.Links,
 			web.LandingLinks{
@@ -419,7 +425,9 @@ func (t *Runner) newServer(metricsHandler http.Handler) (*http.Server, error) {
 		mux.Handle("/", landingPage)
 	}
 
-	if t.EnablePprof {
+	// Without a landing page, callers may already serve pprof themselves.
+	// Registering it again would make the mux panic.
+	if t.EnablePprof && (landingPageEnabled || !callerPprof) {
 		mux.HandleFunc("GET /debug/pprof/", pprof.Index)
 		mux.HandleFunc("GET /debug/pprof/cmdline", pprof.Cmdline)
 		mux.HandleFunc("GET /debug/pprof/profile", pprof.Profile)

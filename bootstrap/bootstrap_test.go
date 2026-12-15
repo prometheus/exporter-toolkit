@@ -541,3 +541,26 @@ func TestNewServerPprofWithoutLandingPage(t *testing.T) {
 		})
 	}
 }
+
+// TestNewServerCallerPprof checks that callers which override "/" can keep
+// serving pprof themselves, as they had to before it was always registered.
+func TestNewServerCallerPprof(t *testing.T) {
+	for _, pattern := range []string{"/debug/pprof/cmdline", "GET /debug/pprof/"} {
+		t.Run(pattern, func(t *testing.T) {
+			server := runnerForFactory(t, func(b *Bootstrap) (http.Handler, error) {
+				b.HandleFunc("/", http.NotFound)
+				b.HandleFunc(pattern, func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = w.Write([]byte("caller pprof"))
+				})
+				return http.NotFoundHandler(), nil
+			})
+
+			path := strings.TrimPrefix(pattern, "GET ")
+			rec := httptest.NewRecorder()
+			server.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			if got := rec.Body.String(); got != "caller pprof" {
+				t.Errorf("GET %s: got body %q, want %q", path, got, "caller pprof")
+			}
+		})
+	}
+}
