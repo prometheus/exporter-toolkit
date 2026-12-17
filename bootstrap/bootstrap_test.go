@@ -456,3 +456,111 @@ func TestNewServerPprof(t *testing.T) {
 		})
 	}
 }
+
+// TestNewServerPprofWithoutLandingPage checks that profiling endpoints are
+// still registered when the default landing page is omitted, either because
+// --web.telemetry-path is "/" or because the caller overrides "/".
+func TestNewServerPprofWithoutLandingPage(t *testing.T) {
+	metricsFactory := func(*Bootstrap) (http.Handler, error) {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/" {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = w.Write([]byte("metrics body"))
+		}), nil
+	}
+	rootOverrideFactory := func(b *Bootstrap) (http.Handler, error) {
+		b.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/" {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = w.Write([]byte("custom root"))
+		})
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("metrics body"))
+		}), nil
+	}
+
+	for _, tc := range []struct {
+		name         string
+		factory      MetricsHandlerFactory
+		args         []string
+		wantRootBody string
+		wantPprof    int
+	}{
+		{
+			name:         "metrics at root with pprof enabled",
+			factory:      metricsFactory,
+			args:         []string{"--web.telemetry-path=/"},
+			wantRootBody: "metrics body",
+			wantPprof:    http.StatusOK,
+		},
+		{
+			name:         "metrics at root with pprof disabled",
+			factory:      metricsFactory,
+			args:         []string{"--web.telemetry-path=/", "--no-web.enable-pprof"},
+			wantRootBody: "metrics body",
+			wantPprof:    http.StatusNotFound,
+		},
+		{
+			name:         "root override with pprof enabled",
+			factory:      rootOverrideFactory,
+			args:         nil,
+			wantRootBody: "custom root",
+			wantPprof:    http.StatusOK,
+		},
+		{
+			name:         "root override with pprof disabled",
+			factory:      rootOverrideFactory,
+			args:         []string{"--no-web.enable-pprof"},
+			wantRootBody: "custom root",
+			wantPprof:    http.StatusNotFound,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := runnerForFactory(t, tc.factory, tc.args...)
+
+			rec := httptest.NewRecorder()
+			server.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET /: got %d, want %d", rec.Code, http.StatusOK)
+			}
+			if got := rec.Body.String(); got != tc.wantRootBody {
+				t.Fatalf("GET /: got body %q, want %q", got, tc.wantRootBody)
+			}
+
+			for _, path := range []string{"/debug/pprof/", "/debug/pprof/cmdline", "/debug/pprof/symbol"} {
+				rec := httptest.NewRecorder()
+				server.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+				if rec.Code != tc.wantPprof {
+					t.Errorf("GET %s: got %d, want %d", path, rec.Code, tc.wantPprof)
+				}
+			}
+		})
+	}
+}
+
+// TestNewServerCallerPprof checks that callers which override "/" can keep
+// serving pprof themselves, as they had to before it was always registered.
+func TestNewServerCallerPprof(t *testing.T) {
+	for _, pattern := range []string{"/debug/pprof/cmdline", "GET /debug/pprof/"} {
+		t.Run(pattern, func(t *testing.T) {
+			server := runnerForFactory(t, func(b *Bootstrap) (http.Handler, error) {
+				b.HandleFunc("/", http.NotFound)
+				b.HandleFunc(pattern, func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = w.Write([]byte("caller pprof"))
+				})
+				return http.NotFoundHandler(), nil
+			})
+
+			path := strings.TrimPrefix(pattern, "GET ")
+			rec := httptest.NewRecorder()
+			server.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			if got := rec.Body.String(); got != "caller pprof" {
+				t.Errorf("GET %s: got body %q, want %q", path, got, "caller pprof")
+			}
+		})
+	}
+}
