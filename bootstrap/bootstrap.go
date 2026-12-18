@@ -446,7 +446,8 @@ func (t *Runner) newServer(metricsHandler http.Handler) (*http.Server, error) {
 	}
 
 	// Without a landing page, callers may already serve pprof themselves.
-	// Registering it again would make the mux panic.
+	// Even a methodless /debug/pprof/heap conflicts with GET /debug/pprof/:
+	// one matches more methods and the other matches more paths.
 	if t.EnablePprof && (landingPageEnabled || !callerPprof) {
 		mux.HandleFunc("GET /debug/pprof/", pprof.Index)
 		mux.HandleFunc("GET /debug/pprof/cmdline", pprof.Cmdline)
