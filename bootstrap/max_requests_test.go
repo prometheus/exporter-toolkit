@@ -86,13 +86,15 @@ func runnerForMaxRequests(t *testing.T, handler http.Handler, logs *bytes.Buffer
 	if logs == nil {
 		logs = &bytes.Buffer{}
 	}
-	tk := New(Config{
+	tk, err := New("test_exporter", Config{
 		App:            kingpin.New("test", ""),
-		Name:           "test_exporter",
 		DefaultAddress: ":0",
 		Logger:         slog.New(slog.NewTextHandler(logs, nil)),
 		MetricsHandler: handler,
 	})
+	if err != nil {
+		t.Fatalf("expected no error, got %s", err)
+	}
 	if err := tk.parse(args); err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -111,12 +113,14 @@ func runnerForMaxRequests(t *testing.T, handler http.Handler, logs *bytes.Buffer
 // --web.max-requests set to the given value.
 func runnerForFactory(t *testing.T, factory MetricsHandlerFactory, args ...string) *http.Server {
 	t.Helper()
-	tk := New(Config{
+	tk, err := New("test_exporter", Config{
 		App:                   kingpin.New("test", ""),
-		Name:                  "test_exporter",
 		DefaultAddress:        ":0",
 		MetricsHandlerFactory: factory,
 	})
+	if err != nil {
+		t.Fatalf("expected no error, got %s", err)
+	}
 	if err := tk.parse(args); err != nil {
 		t.Fatalf("parse: %v", err)
 	}

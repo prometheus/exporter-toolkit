@@ -31,7 +31,9 @@ import (
 	"github.com/alecthomas/kingpin/v2"
 	"github.com/prometheus/client_golang/prometheus"
 	promcollectors "github.com/prometheus/client_golang/prometheus/collectors"
+	versioncollector "github.com/prometheus/client_golang/prometheus/collectors/version"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/prometheus/common/model"
 	"github.com/prometheus/common/promslog"
 	promslogflag "github.com/prometheus/common/promslog/flag"
 	"github.com/prometheus/common/version"
@@ -55,6 +57,10 @@ var (
 	// with a route bootstrap serves itself. The root path may be overridden
 	// by a caller-registered route, but the reserved routes may not.
 	errReservedPath = errors.New("route pattern is reserved")
+
+	// ErrInvalidName is returned if the exporter is declared with no name slug (i.e. example_exporter).
+	// The name must match Prometheus common LegacyValidation schema.
+	ErrInvalidName = errors.New("exporter name slug missing or invalid")
 )
 
 // Liveness and readiness probes. They answer OK whenever the server is up,
@@ -158,6 +164,8 @@ type Config struct {
 	// kingpin.CommandLine is used.
 	App *kingpin.Application
 	// Name is the exporter name used for version output and startup logging.
+	//
+	// Deprecated: This is now handled by `New("exporter_name", ...)`.
 	Name string
 	// Description is used as the default landing page description.
 	Description string
@@ -183,6 +191,7 @@ type Config struct {
 // Runner manages generic exporter startup around flag parsing, landing page
 // setup, and web listener bootstrapping.
 type Runner struct {
+	name      string
 	app       *kingpin.Application
 	logConfig *promslog.Config
 	provided  Config
@@ -232,13 +241,14 @@ func addFlags(a *kingpin.Application, defaultAddress string) *web.FlagConfig {
 // New creates a generic exporter bootstrap instance.
 //
 // It takes a new bootstrap.Config as well as a number of options functions.
-func New(c Config, options ...RunnerOption) *Runner {
+func New(name string, c Config, options ...RunnerOption) (*Runner, error) {
 	app := c.App
 	if app == nil {
 		app = kingpin.CommandLine
 	}
 
 	t := &Runner{
+		name:                  name,
 		app:                   app,
 		provided:              c,
 		Logger:                c.Logger,
@@ -275,15 +285,23 @@ func New(c Config, options ...RunnerOption) *Runner {
 	}
 
 	if c.Name != "" {
-		app.Version(version.Print(c.Name))
+		t.name = c.Name
 	}
+
 	app.HelpFlag.Short('h')
 
 	for _, o := range options {
 		o(t)
 	}
 
-	return t
+	if !model.LegacyValidation.IsValidMetricName(t.name) {
+		return nil, ErrInvalidName
+	}
+
+	t.Registry.MustRegister(versioncollector.NewCollector(t.name))
+	app.Version(version.Print(t.name))
+
+	return t, nil
 }
 
 // WithLandingLink allows adding additional links to the landing page.
@@ -341,10 +359,8 @@ func (t *Runner) runWithArgs(args []string) error {
 	if err != nil {
 		return err
 	}
-	if t.provided.Name != "" {
-		t.Logger.Info("Starting "+t.provided.Name, "version", version.Info())
-		t.Logger.Info("Build context", "build_context", version.BuildContext())
-	}
+	t.Logger.Info("Starting "+t.name, "version", version.Info())
+	t.Logger.Info("Build context", "build_context", version.BuildContext())
 	return web.ListenAndServe(server, t.FlagConfig, t.Logger)
 }
 
@@ -404,6 +420,10 @@ func (t *Runner) newServer(metricsHandler http.Handler) (*http.Server, error) {
 	landingPageEnabled := metricsPath != "/" && !rootOverridden
 	if landingPageEnabled {
 		landingConfig := t.LandingConfig
+		if !t.EnablePprof {
+			// Don't link to profiling endpoints that are not served.
+			landingConfig.Profiling = "false"
+		}
 		landingConfig.Links = append(landingConfig.Links,
 			web.LandingLinks{
 				Address: metricsPath,
@@ -455,7 +475,7 @@ func okHandler(w http.ResponseWriter, _ *http.Request) {
 func (t *Runner) defaultLandingConfig() web.LandingConfig {
 	landingConfig := t.LandingConfig
 	if landingConfig.Name == "" {
-		landingConfig.Name = t.provided.Name
+		landingConfig.Name = t.name
 	}
 	if landingConfig.Description == "" {
 		landingConfig.Description = t.provided.Description
