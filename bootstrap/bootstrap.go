@@ -30,6 +30,7 @@ import (
 	"github.com/alecthomas/kingpin/v2"
 	"github.com/prometheus/client_golang/prometheus"
 	promcollectors "github.com/prometheus/client_golang/prometheus/collectors"
+	versioncollector "github.com/prometheus/client_golang/prometheus/collectors/version"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/common/promslog"
@@ -296,6 +297,7 @@ func New(name string, c Config, options ...RunnerOption) (*Runner, error) {
 		return nil, ErrInvalidName
 	}
 
+	t.Registry.MustRegister(versioncollector.NewCollector(t.name))
 	app.Version(version.Print(t.name))
 
 	return t, nil
