@@ -142,8 +142,7 @@ func (u *webHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Configure http headers before any early return, so that every response
-	// served with a loaded config carries them, including rate limited ones.
+	// Configure http headers.
 	for k, v := range c.HTTPConfig.Header {
 		w.Header().Set(k, v)
 	}
