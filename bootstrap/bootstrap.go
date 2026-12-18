@@ -31,12 +31,18 @@ import (
 	"time"
 
 	"github.com/alecthomas/kingpin/v2"
+	"github.com/prometheus/client_golang/prometheus"
+	promcollectors "github.com/prometheus/client_golang/prometheus/collectors"
+	versioncollector "github.com/prometheus/client_golang/prometheus/collectors/version"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/prometheus/common/model"
 	"github.com/prometheus/common/promslog"
 	promslogflag "github.com/prometheus/common/promslog/flag"
 	"github.com/prometheus/common/version"
+	"golang.org/x/time/rate"
+
 	"github.com/prometheus/exporter-toolkit/web"
 	"github.com/prometheus/exporter-toolkit/web/kingpinflag"
-	"golang.org/x/time/rate"
 )
 
 var (
@@ -53,6 +59,10 @@ var (
 	// with a route bootstrap serves itself. The root path may be overridden
 	// by a caller-registered route, but the reserved routes may not.
 	errReservedPath = errors.New("route pattern is reserved")
+
+	// ErrInvalidName is returned if the exporter is declared with no name slug (i.e. example_exporter).
+	// The name must match Prometheus common LegacyValidation schema.
+	ErrInvalidName = errors.New("exporter name slug missing or invalid")
 )
 
 // Liveness and readiness probes. They answer OK whenever the server is up,
@@ -72,6 +82,8 @@ type MetricsHandlerFactory func(*Bootstrap) (http.Handler, error)
 // Bootstrap captures parsed startup options that handler factories can use to
 // construct exporter-specific HTTP handlers after CLI parsing.
 type Bootstrap struct {
+	// Registry is the Prometheus metrics registry for the exporter.
+	Registry *prometheus.Registry
 	// Logger is the configured logger for the exporter process.
 	Logger *slog.Logger
 	// MetricsPath is the parsed value of --web.telemetry-path.
@@ -79,6 +91,9 @@ type Bootstrap struct {
 	// FlagConfig contains the parsed exporter-toolkit web flags.
 	FlagConfig *web.FlagConfig
 	// DisableExporterMetrics is the parsed value of --web.disable-exporter-metrics.
+	//
+	// Deprecated: This is no loger exported. Handling of this flag is now internal
+	// to the bootstrap.
 	DisableExporterMetrics bool
 	// MaxRequests is the parsed value of --web.max-requests.
 	MaxRequests int
@@ -151,11 +166,16 @@ type Config struct {
 	// kingpin.CommandLine is used.
 	App *kingpin.Application
 	// Name is the exporter name used for version output and startup logging.
+	//
+	// Deprecated: This is now handled by `New("exporter_name", ...)`.
 	Name string
 	// Description is used as the default landing page description.
 	Description string
 	// DefaultAddress is the default value for --web.listen-address.
 	DefaultAddress string
+	// Registry is the Prometheus metrics registry for the exporter. When nil the
+	// toolkit will create a new empty registry.
+	Registry *prometheus.Registry
 	// Logger is the logger to use. When nil, toolkit configures promslog flags
 	// and builds a logger during Parse.
 	Logger *slog.Logger
@@ -173,6 +193,7 @@ type Config struct {
 // Runner manages generic exporter startup around flag parsing, landing page
 // setup, and web listener bootstrapping.
 type Runner struct {
+	name      string
 	app       *kingpin.Application
 	logConfig *promslog.Config
 	provided  Config
@@ -182,6 +203,8 @@ type Runner struct {
 	maxRequests            *int
 	enablePprof            *bool
 
+	// Registry is the Prometheus metrics registry for the exporter.
+	Registry *prometheus.Registry
 	// Logger is the resolved logger after parsing configuration.
 	Logger *slog.Logger
 	// MetricsPath is the parsed value of --web.telemetry-path.
@@ -189,6 +212,9 @@ type Runner struct {
 	// FlagConfig contains the parsed exporter-toolkit web flags.
 	FlagConfig *web.FlagConfig
 	// DisableExporterMetrics is the parsed value of --web.disable-exporter-metrics.
+	//
+	// Deprecated: This is no loger exported. Handling of this flag is now internal
+	// to the bootstrap.
 	DisableExporterMetrics bool
 	// MaxRequests is the parsed value of --web.max-requests.
 	MaxRequests int
@@ -202,7 +228,12 @@ type Runner struct {
 	MetricsHandlerFactory MetricsHandlerFactory
 
 	bootstrap *Bootstrap
+
+	landingLinks []web.LandingLinks
 }
+
+// RunnerOption provides a functional option for Runner.
+type RunnerOption func(*Runner)
 
 // addFlags adds the common exporter web flags to a Kingpin application.
 func addFlags(a *kingpin.Application, defaultAddress string) *web.FlagConfig {
@@ -210,13 +241,16 @@ func addFlags(a *kingpin.Application, defaultAddress string) *web.FlagConfig {
 }
 
 // New creates a generic exporter bootstrap instance.
-func New(c Config) *Runner {
+//
+// It takes a new bootstrap.Config as well as a number of options functions.
+func New(name string, c Config, options ...RunnerOption) (*Runner, error) {
 	app := c.App
 	if app == nil {
 		app = kingpin.CommandLine
 	}
 
 	t := &Runner{
+		name:                  name,
 		app:                   app,
 		provided:              c,
 		Logger:                c.Logger,
@@ -242,17 +276,41 @@ func New(c Config) *Runner {
 		).Default("true").Bool(),
 	}
 
+	t.Registry = c.Registry
+	if t.Registry == nil {
+		t.Registry = prometheus.NewRegistry()
+	}
+
 	if c.Logger == nil {
 		t.logConfig = &promslog.Config{}
 		promslogflag.AddFlags(app, t.logConfig)
 	}
 
 	if c.Name != "" {
-		app.Version(version.Print(c.Name))
+		t.name = c.Name
 	}
+
 	app.HelpFlag.Short('h')
 
-	return t
+	for _, o := range options {
+		o(t)
+	}
+
+	if !model.LegacyValidation.IsValidMetricName(t.name) {
+		return nil, ErrInvalidName
+	}
+
+	t.Registry.MustRegister(versioncollector.NewCollector(t.name))
+	app.Version(version.Print(t.name))
+
+	return t, nil
+}
+
+// WithLandingLink allows adding additional links to the landing page.
+func WithLandingLink(address, text string) RunnerOption {
+	return func(s *Runner) {
+		s.landingLinks = append(s.landingLinks, web.LandingLinks{Address: address, Text: text})
+	}
 }
 
 // parse parses the provided arguments and resolves the derived bootstrap state.
@@ -269,8 +327,8 @@ func (t *Runner) parse(args []string) error {
 	if t.Logger == nil {
 		t.Logger = promslog.New(t.logConfig)
 	}
+
 	t.MetricsPath = *t.metricsPath
-	t.DisableExporterMetrics = *t.disableExporterMetrics
 	t.MaxRequests = *t.maxRequests
 	t.EnablePprof = *t.enablePprof
 	t.LandingConfig = t.defaultLandingConfig()
@@ -294,14 +352,20 @@ func (t *Runner) runWithArgs(args []string) error {
 	if err != nil {
 		return err
 	}
+	if !*t.disableExporterMetrics {
+		t.Logger.Debug("Enabling exporter metrics")
+		t.Registry.MustRegister(
+			promcollectors.NewProcessCollector(promcollectors.ProcessCollectorOpts{}),
+			promcollectors.NewGoCollector(),
+		)
+		handler = promhttp.InstrumentMetricHandler(t.Registry, handler)
+	}
 	server, err := t.newServer(handler)
 	if err != nil {
 		return err
 	}
-	if t.provided.Name != "" {
-		t.Logger.Info("Starting "+t.provided.Name, "version", version.Info())
-		t.Logger.Info("Build context", "build_context", version.BuildContext())
-	}
+	t.Logger.Info("Starting "+t.name, "version", version.Info())
+	t.Logger.Info("Build context", "build_context", version.BuildContext())
 	return serveUntilSignal(server, t.Logger, func() error {
 		return web.ListenAndServe(server, t.FlagConfig, t.Logger)
 	}, os.Interrupt, syscall.SIGTERM)
@@ -351,11 +415,11 @@ func (t *Runner) resolveMetricsHandler() (http.Handler, error) {
 	}
 	if t.MetricsHandlerFactory != nil {
 		t.bootstrap = &Bootstrap{
-			Logger:                 t.Logger,
-			MetricsPath:            t.MetricsPath,
-			FlagConfig:             t.FlagConfig,
-			DisableExporterMetrics: t.DisableExporterMetrics,
-			MaxRequests:            t.MaxRequests,
+			Registry:    t.Registry,
+			Logger:      t.Logger,
+			MetricsPath: t.MetricsPath,
+			FlagConfig:  t.FlagConfig,
+			MaxRequests: t.MaxRequests,
 		}
 		return t.MetricsHandlerFactory(t.bootstrap)
 	}
@@ -386,10 +450,24 @@ func (t *Runner) newServer(metricsHandler http.Handler) (*http.Server, error) {
 
 	if metricsPath != "/" && !rootOverridden {
 		landingConfig := t.LandingConfig
-		landingConfig.Links = append(landingConfig.Links, web.LandingLinks{
-			Address: metricsPath,
-			Text:    "Metrics",
-		})
+		if !t.EnablePprof {
+			// Don't link to profiling endpoints that are not served.
+			landingConfig.Profiling = "false"
+		}
+		landingConfig.Links = append(landingConfig.Links,
+			web.LandingLinks{
+				Address: metricsPath,
+				Text:    "Metrics",
+			},
+			web.LandingLinks{
+				Address: "/-/healthy",
+				Text:    "Healthy",
+			},
+			web.LandingLinks{
+				Address: "/-/ready",
+				Text:    "Ready",
+			},
+		)
 		landingPage, err := web.NewLandingPage(landingConfig)
 		if err != nil {
 			return nil, err
@@ -424,7 +502,7 @@ func okHandler(w http.ResponseWriter, _ *http.Request) {
 func (t *Runner) defaultLandingConfig() web.LandingConfig {
 	landingConfig := t.LandingConfig
 	if landingConfig.Name == "" {
-		landingConfig.Name = t.provided.Name
+		landingConfig.Name = t.name
 	}
 	if landingConfig.Description == "" {
 		landingConfig.Description = t.provided.Description
@@ -432,5 +510,6 @@ func (t *Runner) defaultLandingConfig() web.LandingConfig {
 	if landingConfig.Version == "" {
 		landingConfig.Version = version.Info()
 	}
+	landingConfig.Links = append(landingConfig.Links, t.landingLinks...)
 	return landingConfig
 }

@@ -26,25 +26,31 @@ import (
 	"time"
 
 	"github.com/alecthomas/kingpin/v2"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/promslog"
+
+	"github.com/prometheus/exporter-toolkit/web"
 )
 
 func TestParseRejectsNegativeMaxRequests(t *testing.T) {
-	tk := New(Config{
+	tk, err := New("test_exporter", Config{
 		App:            kingpin.New("test", ""),
 		DefaultAddress: ":9100",
 		Logger:         promslog.NewNopLogger(),
 		MetricsHandler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
 	})
+	if err != nil {
+		t.Fatalf("expected no error, got %s", err)
+	}
 
-	err := tk.parse([]string{"--web.max-requests=-1", "--web.listen-address=:9100"})
+	err = tk.parse([]string{"--web.max-requests=-1", "--web.listen-address=:9100"})
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
 }
 
 func TestResolveMetricsHandlerRejectsMultipleSources(t *testing.T) {
-	tk := New(Config{
+	tk, err := New("test_exporter", Config{
 		App:            kingpin.New("test", ""),
 		DefaultAddress: ":9100",
 		Logger:         promslog.NewNopLogger(),
@@ -53,18 +59,21 @@ func TestResolveMetricsHandlerRejectsMultipleSources(t *testing.T) {
 			return http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil
 		},
 	})
+	if err != nil {
+		t.Fatalf("expected no error, got %s", err)
+	}
 
 	if err := tk.parse([]string{"--web.listen-address=:9100"}); err != nil {
 		t.Fatalf("unexpected parse error: %v", err)
 	}
-	if _, err := tk.resolveMetricsHandler(); err != errMultipleMetricsSource {
+	if _, err := tk.resolveMetricsHandler(); !errors.Is(err, errMultipleMetricsSource) {
 		t.Fatalf("unexpected error: got %v, want %v", err, errMultipleMetricsSource)
 	}
 }
 
 func TestResolveMetricsHandlerFactoryReceivesParsedBootstrap(t *testing.T) {
 	var got Bootstrap
-	tk := New(Config{
+	tk, err := New("test_exporter", Config{
 		App:            kingpin.New("test", ""),
 		DefaultAddress: ":9100",
 		Logger:         promslog.NewNopLogger(),
@@ -73,6 +82,9 @@ func TestResolveMetricsHandlerFactoryReceivesParsedBootstrap(t *testing.T) {
 			return http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil
 		},
 	})
+	if err != nil {
+		t.Fatalf("expected no error, got %s", err)
+	}
 
 	if err := tk.parse([]string{"--web.max-requests=7", "--web.disable-exporter-metrics", "--web.listen-address=:9100"}); err != nil {
 		t.Fatalf("unexpected parse error: %v", err)
@@ -83,7 +95,7 @@ func TestResolveMetricsHandlerFactoryReceivesParsedBootstrap(t *testing.T) {
 	if got.MaxRequests != 7 {
 		t.Fatalf("unexpected max requests: got %d, want 7", got.MaxRequests)
 	}
-	if !got.DisableExporterMetrics {
+	if !*tk.disableExporterMetrics {
 		t.Fatal("expected disable exporter metrics to be true")
 	}
 	if got.MetricsPath != "/metrics" {
@@ -91,17 +103,60 @@ func TestResolveMetricsHandlerFactoryReceivesParsedBootstrap(t *testing.T) {
 	}
 }
 
-func TestNewServerRegistersMetricsAndLandingPage(t *testing.T) {
-	tk := New(Config{
+func TestNewUsesProvidedRegistry(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	var got *prometheus.Registry
+	tk, err := New("test_exporter", Config{
 		App:            kingpin.New("test", ""),
-		Name:           "test_exporter",
-		Description:    "test description",
 		DefaultAddress: ":9100",
 		Logger:         promslog.NewNopLogger(),
+		Registry:       reg,
+		MetricsHandlerFactory: func(b *Bootstrap) (http.Handler, error) {
+			got = b.Registry
+			return http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("expected no error, got %s", err)
+	}
+
+	if tk.Registry != reg {
+		t.Fatalf("unexpected runner registry: got %p, want provided registry %p", tk.Registry, reg)
+	}
+	if err := tk.parse([]string{"--web.listen-address=:9100"}); err != nil {
+		t.Fatalf("unexpected parse error: %v", err)
+	}
+	if _, err := tk.resolveMetricsHandler(); err != nil {
+		t.Fatalf("unexpected handler resolution error: %v", err)
+	}
+	if got != reg {
+		t.Fatalf("unexpected bootstrap registry: got %p, want provided registry %p", got, reg)
+	}
+}
+
+func TestNewServerRegistersMetricsAndLandingPage(t *testing.T) {
+	tk, err := New("test_exporter", Config{
+		App:            kingpin.New("test", ""),
+		Description:    "test description",
+		DefaultAddress: ":9100",
+		LandingConfig: web.LandingConfig{
+			Links: []web.LandingLinks{
+				{
+					Address: "http://preconfig",
+					Text:    "preconfig",
+				},
+			},
+		},
+		Logger: promslog.NewNopLogger(),
 		MetricsHandler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte("metrics body"))
 		}),
-	})
+	},
+		WithLandingLink("http://example.com", "Example"),
+	)
+	if err != nil {
+		t.Fatalf("expected no error, got %s", err)
+	}
 
 	if err := tk.parse([]string{"--web.listen-address=:9100"}); err != nil {
 		t.Fatalf("unexpected parse error: %v", err)
@@ -131,15 +186,27 @@ func TestNewServerRegistersMetricsAndLandingPage(t *testing.T) {
 	if landingRec.Code != http.StatusOK {
 		t.Fatalf("unexpected landing status: got %d, want %d", landingRec.Code, http.StatusOK)
 	}
-	if body := landingRec.Body.String(); body == "" || !strings.Contains(body, "Metrics") || !strings.Contains(body, "test description") {
+	body := landingRec.Body.String()
+	if body == "" || !strings.Contains(body, "test description") {
 		t.Fatalf("unexpected landing body: %q", body)
+	}
+	containsLinks := []string{
+		"Example",
+		"Healthy",
+		"Metrics",
+		"preconfig",
+		"Ready",
+	}
+	for _, link := range containsLinks {
+		if !strings.Contains(body, `">`+link+`</a>`) {
+			t.Fatalf("landing body missing example link %s: %q", link, body)
+		}
 	}
 }
 
 func TestNewServerRegistersFactoryRoutes(t *testing.T) {
-	tk := New(Config{
+	tk, err := New("test_exporter", Config{
 		App:            kingpin.New("test", ""),
-		Name:           "test_exporter",
 		DefaultAddress: ":9100",
 		Logger:         promslog.NewNopLogger(),
 		MetricsHandlerFactory: func(b *Bootstrap) (http.Handler, error) {
@@ -151,6 +218,9 @@ func TestNewServerRegistersFactoryRoutes(t *testing.T) {
 			}), nil
 		},
 	})
+	if err != nil {
+		t.Fatalf("expected no error, got %s", err)
+	}
 
 	if err := tk.parse([]string{"--web.listen-address=:9100"}); err != nil {
 		t.Fatalf("unexpected parse error: %v", err)
@@ -175,7 +245,7 @@ func TestNewServerRegistersFactoryRoutes(t *testing.T) {
 }
 
 func TestNewServerAllowsRootRouteOverride(t *testing.T) {
-	tk := New(Config{
+	tk, err := New("test_exporter", Config{
 		App:            kingpin.New("test", ""),
 		DefaultAddress: ":9100",
 		Logger:         promslog.NewNopLogger(),
@@ -186,6 +256,9 @@ func TestNewServerAllowsRootRouteOverride(t *testing.T) {
 			return http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil
 		},
 	})
+	if err != nil {
+		t.Fatalf("expected no error, got %s", err)
+	}
 
 	if err := tk.parse([]string{"--web.listen-address=:9100"}); err != nil {
 		t.Fatalf("unexpected parse error: %v", err)
@@ -226,7 +299,7 @@ func TestNewServerReadHeaderTimeout(t *testing.T) {
 		{name: "large negative defaults", configured: -time.Hour, want: defaultReadHeaderTimeout},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tk := New(Config{
+			tk, err := New("test_exporter", Config{
 				App:               kingpin.New("test", ""),
 				DefaultAddress:    ":9100",
 				Logger:            promslog.NewNopLogger(),
@@ -235,6 +308,9 @@ func TestNewServerReadHeaderTimeout(t *testing.T) {
 					w.WriteHeader(http.StatusOK)
 				}),
 			})
+			if err != nil {
+				t.Fatalf("expected no error, got %s", err)
+			}
 			if err := tk.parse([]string{"--web.listen-address=:0"}); err != nil {
 				t.Fatalf("unexpected parse error: %v", err)
 			}
@@ -259,9 +335,8 @@ func TestNewServerReadHeaderTimeout(t *testing.T) {
 func TestNewServerReadHeaderTimeoutClosesStalledConnection(t *testing.T) {
 	const readHeaderTimeout = 250 * time.Millisecond
 
-	tk := New(Config{
+	tk, err := New("test_exporter", Config{
 		App:               kingpin.New("test", ""),
-		Name:              "test_exporter",
 		Description:       "test description",
 		DefaultAddress:    ":9100",
 		Logger:            promslog.NewNopLogger(),
@@ -270,6 +345,9 @@ func TestNewServerReadHeaderTimeoutClosesStalledConnection(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 		}),
 	})
+	if err != nil {
+		t.Fatalf("expected no error, got %s", err)
+	}
 	if err := tk.parse([]string{"--web.listen-address=:0"}); err != nil {
 		t.Fatalf("unexpected parse error: %v", err)
 	}
@@ -352,7 +430,7 @@ func TestNewServerHealthEndpoints(t *testing.T) {
 // bootstrap serves itself.
 func TestNewServerRejectsReservedRoutes(t *testing.T) {
 	for _, pattern := range []string{"/metrics", healthyPattern, readyPattern} {
-		tk := New(Config{
+		tk, err := New("test_exporter", Config{
 			App:            kingpin.New("test", ""),
 			DefaultAddress: ":9100",
 			Logger:         promslog.NewNopLogger(),
@@ -361,6 +439,9 @@ func TestNewServerRejectsReservedRoutes(t *testing.T) {
 				return http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil
 			},
 		})
+		if err != nil {
+			t.Fatalf("expected no error, got %s", err)
+		}
 		if err := tk.parse(nil); err != nil {
 			t.Fatalf("unexpected parse error: %v", err)
 		}
@@ -374,19 +455,20 @@ func TestNewServerRejectsReservedRoutes(t *testing.T) {
 	}
 }
 
-// TestNewServerPprof checks the profiling endpoints are served by default and
-// removed by --no-web.enable-pprof.
+// TestNewServerPprof checks the profiling endpoints and the landing page links
+// to them are served by default and removed by --no-web.enable-pprof.
 func TestNewServerPprof(t *testing.T) {
 	factory := func(*Bootstrap) (http.Handler, error) {
 		return http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil
 	}
 	for _, tc := range []struct {
-		name string
-		args []string
-		want int
+		name      string
+		args      []string
+		want      int
+		wantLinks bool
 	}{
-		{"enabled by default", nil, http.StatusOK},
-		{"disabled", []string{"--no-web.enable-pprof"}, http.StatusNotFound},
+		{"enabled by default", nil, http.StatusOK, true},
+		{"disabled", []string{"--no-web.enable-pprof"}, http.StatusNotFound, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := runnerForFactory(t, factory, tc.args...)
@@ -401,6 +483,9 @@ func TestNewServerPprof(t *testing.T) {
 			server.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 			if rec.Code != http.StatusOK {
 				t.Errorf("GET /: got %d, want %d", rec.Code, http.StatusOK)
+			}
+			if got := strings.Contains(rec.Body.String(), "debug/pprof/"); got != tc.wantLinks {
+				t.Errorf("GET /: landing page links to /debug/pprof/: got %t, want %t", got, tc.wantLinks)
 			}
 		})
 	}
@@ -417,12 +502,15 @@ func TestRunReturnsNilOnSIGTERM(t *testing.T) {
 	addr := l.Addr().String()
 	l.Close()
 
-	tk := New(Config{
+	tk, err := New("test_exporter", Config{
 		App:            kingpin.New("test", ""),
 		DefaultAddress: ":9100",
 		Logger:         promslog.NewNopLogger(),
 		MetricsHandler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	errCh := make(chan error, 1)
 	go func() { errCh <- tk.runWithArgs([]string{"--web.listen-address=" + addr}) }()
 
@@ -454,5 +542,25 @@ func TestRunReturnsNilOnSIGTERM(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("server did not shut down after SIGTERM")
+	}
+}
+
+// TestInvalidExporterNames checks to make sure invalid or missing exporter names are not passed.
+func TestInvalidExporterNames(t *testing.T) {
+	_, err := New("", Config{})
+	if !errors.Is(err, ErrInvalidName) {
+		t.Fatalf("expected ErrInvalidName, got %s", err)
+	}
+	_, err = New(" ", Config{})
+	if !errors.Is(err, ErrInvalidName) {
+		t.Fatalf("expected ErrInvalidName, got %s", err)
+	}
+	_, err = New("💩", Config{})
+	if !errors.Is(err, ErrInvalidName) {
+		t.Fatalf("expected ErrInvalidName, got %s", err)
+	}
+	_, err = New("valid_slug", Config{Name: "💩"})
+	if !errors.Is(err, ErrInvalidName) {
+		t.Fatalf("expected ErrInvalidName, got %s", err)
 	}
 }

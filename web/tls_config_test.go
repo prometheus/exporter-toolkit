@@ -26,6 +26,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -66,6 +67,10 @@ var (
 		"Certificate required": regexp.MustCompile(`certificate required`),
 		"Unknown CA":           regexp.MustCompile(`unknown certificate authority`),
 		"Too Many Requests":    regexp.MustCompile(`Too Many Requests`),
+		"SANs without required client cert": regexp.MustCompile(
+			`client_allowed_sans requires client_auth_type`),
+		"No client certificate": regexp.MustCompile(
+			`client did not present a certificate to match against client_allowed_sans`),
 	}
 )
 
@@ -186,6 +191,16 @@ func TestYAMLFiles(t *testing.T) {
 			Name:           `invalid config yml (bad TLS version)`,
 			YAMLConfigPath: "testdata/web_config_noAuth_wrongTLSVersion.bad.yml",
 			ExpectedError:  ErrorMap["Unknown TLS version"],
+		},
+		{
+			Name:           `invalid config yml (client_allowed_sans with optional client cert)`,
+			YAMLConfigPath: "testdata/web_config_auth_client_san_optional_cert.bad.yaml",
+			ExpectedError:  ErrorMap["SANs without required client cert"],
+		},
+		{
+			Name:           `invalid config yml (client_allowed_sans without client auth)`,
+			YAMLConfigPath: "testdata/web_config_auth_client_san_no_client_auth.bad.yaml",
+			ExpectedError:  ErrorMap["SANs without required client cert"],
 		},
 	}
 	for _, testInputs := range testTables {
@@ -449,7 +464,6 @@ func TestConfigReloading(t *testing.T) {
 		if err != nil {
 			recordConnectionError(errors.New("connection failed but should have been accepted"))
 		} else {
-
 			recordConnectionError(nil)
 		}
 	}
@@ -529,7 +543,6 @@ func (test *TestInputs) Test(t *testing.T) {
 		for req := 0; req <= test.Requests; req++ {
 
 			r, err := ClientConnection()
-
 			if err != nil {
 				recordConnectionError(err)
 				return
@@ -640,11 +653,11 @@ func swapFileContents(file1, file2 string) error {
 	if err != nil {
 		return err
 	}
-	err = os.WriteFile(file1, content2, 0644)
+	err = os.WriteFile(file1, content2, 0o644)
 	if err != nil {
 		return err
 	}
-	err = os.WriteFile(file2, content1, 0644)
+	err = os.WriteFile(file2, content1, 0o644)
 	if err != nil {
 		return err
 	}
@@ -751,6 +764,23 @@ func TestTLSConfigIsEnabled(t *testing.T) {
 				t.Errorf("IsEnabled() = %v, expected %v", got, tc.expected)
 			}
 		})
+	}
+}
+
+func TestTLSConfigSetDirectory(t *testing.T) {
+	dir := t.TempDir()
+	abs := filepath.Join(dir, "abs", "server.key")
+	c := TLSConfig{TLSCertPath: "server.crt", TLSKeyPath: abs}
+	c.SetDirectory("conf")
+
+	if expected := filepath.Join("conf", "server.crt"); c.TLSCertPath != expected {
+		t.Errorf("relative TLSCertPath: got %q, expected %q", c.TLSCertPath, expected)
+	}
+	if c.TLSKeyPath != abs {
+		t.Errorf("absolute TLSKeyPath: got %q, expected %q", c.TLSKeyPath, abs)
+	}
+	if c.ClientCAs != "" {
+		t.Errorf("empty ClientCAs: got %q, expected it to stay empty", c.ClientCAs)
 	}
 }
 
@@ -865,4 +895,72 @@ func (b *syncBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+func TestVerifyPeerCertificateWithoutClientCert(t *testing.T) {
+	c := &TLSConfig{ClientAllowedSans: []string{"one"}}
+	err := c.VerifyPeerCertificate(nil, nil)
+	if err == nil || !ErrorMap["No client certificate"].MatchString(err.Error()) {
+		t.Fatalf("expected no client certificate error, got: %v", err)
+	}
+}
+
+func TestVerifyPeerCertificateHandshakeWithoutClientCert(t *testing.T) {
+	cert, err := tls.LoadX509KeyPair("testdata/server.crt", "testdata/server.key")
+	if err != nil {
+		t.Fatalf("loading server key pair: %v", err)
+	}
+
+	tlsConfig := &TLSConfig{ClientAllowedSans: []string{"one"}}
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates:          []tls.Certificate{cert},
+		ClientAuth:            tls.VerifyClientCertIfGiven,
+		VerifyPeerCertificate: tlsConfig.VerifyPeerCertificate,
+		MinVersion:            tls.VersionTLS12,
+	})
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+
+	type result struct {
+		err     error
+		recover any
+	}
+	results := make(chan result, 1)
+	go func() {
+		var r result
+		defer func() {
+			r.recover = recover()
+			results <- r
+		}()
+		conn, err := listener.Accept()
+		if err != nil {
+			r.err = err
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+		r.err = conn.(*tls.Conn).Handshake()
+	}()
+
+	// Under TLS 1.3 the dial may succeed, so only check the server side.
+	clientConfig := getTLSClient("").Transport.(*http.Transport).TLSClientConfig
+	clientConfig.ServerName = "localhost"
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	clientConn, err := tls.DialWithDialer(dialer, "tcp", listener.Addr().String(), clientConfig)
+	if err == nil {
+		_ = clientConn.Close()
+	}
+
+	r := <-results
+	if r.recover != nil {
+		t.Fatalf("server panicked during the handshake: %v", r.recover)
+	}
+	if r.err == nil {
+		t.Fatal("expected the server to reject a client that sent no certificate")
+	}
+	if !ErrorMap["No client certificate"].MatchString(r.err.Error()) {
+		t.Fatalf("unexpected server error: %v", r.err)
+	}
 }

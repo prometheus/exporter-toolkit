@@ -61,6 +61,7 @@ tls_server_config:
   # which is an exact match to an entry in this list, else terminate the
   # connection. SAN match can be one or multiple of the following: DNS,
   # IP, e-mail, or URI address from https://pkg.go.dev/crypto/x509#Certificate.
+  # Requires client_auth_type RequireAnyClientCert or RequireAndVerifyClientCert.
   [ client_allowed_sans:
     [ - <string> ] ]
 
@@ -131,7 +132,9 @@ basic_auth_users:
   [ <string>: <secret> ... ]
 
 
-# Rate limiting requests on the endpoint using a token bucket
+# Rate limiting requests on the endpoint using a token bucket.
+# Changing these values takes effect without a restart. Requests already
+# counted against the limit stay counted.
 rate_limit:
   interval: <duration> # time interval between two requests, set to 0 to disable rate limiter
   burst: <int> # and permits a burst of <int> requests.
