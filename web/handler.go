@@ -152,7 +152,16 @@ func (u *webHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(k, v)
 	}
 
-	if len(c.Users) == 0 {
+	// Paths listed in anonymous_paths skip both the client certificate check
+	// and basic authentication. The match is exact, see isAnonymousPath.
+	anonymous := c.HTTPConfig.isAnonymousPath(r)
+
+	if !anonymous && clientCertMissing(&c.TLSConfig, r) {
+		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+		return
+	}
+
+	if anonymous || len(c.Users) == 0 {
 		u.handler.ServeHTTP(w, r)
 		return
 	}

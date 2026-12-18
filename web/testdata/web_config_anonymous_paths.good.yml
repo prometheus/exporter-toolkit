@@ -1,0 +1,13 @@
+tls_server_config:
+  cert_file: server.crt
+  key_file: server.key
+  client_auth_type: RequireAndVerifyClientCert
+  client_ca_file: client_selfsigned.pem
+
+http_server_config:
+  anonymous_paths:
+    - /-/healthy
+    - /-/ready
+
+basic_auth_users:
+  carol: $2y$10$qRTBuFoULoYNA7AQ/F3ck.trZBPyjV64.oA4ZsSBCIWvXuvQlQTuu

@@ -168,6 +168,10 @@ func (t *TLSConfig) VerifyPeerCertificate(rawCerts [][]byte, _ [][]*x509.Certifi
 type HTTPConfig struct {
 	HTTP2  bool              `yaml:"http2"`
 	Header map[string]string `yaml:"headers,omitempty"`
+	// AnonymousPaths lists URL paths that are served without basic
+	// authentication and without a client certificate, for example the health
+	// and readiness endpoints that a Kubernetes probe or a load balancer calls.
+	AnonymousPaths []string `yaml:"anonymous_paths,omitempty"`
 }
 
 type RateLimiterConfig struct {
@@ -192,6 +196,9 @@ func getConfig(configPath string) (*Config, error) {
 	if err == nil {
 		err = validateHeaderConfig(c.HTTPConfig.Header)
 	}
+	if err == nil {
+		err = validateAnonymousPaths(c.HTTPConfig.AnonymousPaths)
+	}
 	c.TLSConfig.SetDirectory(filepath.Dir(configPath))
 	return c, err
 }
@@ -201,7 +208,12 @@ func getTLSConfig(configPath string) (*tls.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ConfigToTLSConfig(&c.TLSConfig)
+	cfg, err := ConfigToTLSConfig(&c.TLSConfig)
+	if err != nil {
+		return nil, err
+	}
+	allowAnonymousPaths(cfg, c)
+	return cfg, nil
 }
 
 func validateTLSPaths(c *TLSConfig) error {
@@ -478,6 +490,7 @@ func configureServer(server *http.Server, flags *FlagConfig, logger *slog.Logger
 		return nil, err
 	}
 
+	allowAnonymousPaths(config, c)
 	server.TLSConfig = config
 
 	// Set the GetConfigForClient method of the HTTPS server so that the config
