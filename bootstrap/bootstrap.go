@@ -24,6 +24,7 @@ import (
 	"net/http/pprof"
 	"os"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -397,6 +398,7 @@ func (t *Runner) newServer(metricsHandler http.Handler) (*http.Server, error) {
 
 	reserved := []string{metricsPath, healthyPattern, readyPattern}
 	rootOverridden := false
+	callerPprof := false
 	if t.bootstrap != nil {
 		for _, r := range t.bootstrap.routes {
 			if slices.Contains(reserved, r.pattern) {
@@ -405,6 +407,9 @@ func (t *Runner) newServer(metricsHandler http.Handler) (*http.Server, error) {
 			if r.pattern == "/" {
 				rootOverridden = true
 			}
+			if strings.Contains(r.pattern, "/debug/pprof/") {
+				callerPprof = true
+			}
 			mux.Handle(r.pattern, r.handler)
 		}
 	}
@@ -412,7 +417,8 @@ func (t *Runner) newServer(metricsHandler http.Handler) (*http.Server, error) {
 	mux.HandleFunc(healthyPattern, okHandler)
 	mux.HandleFunc(readyPattern, okHandler)
 
-	if metricsPath != "/" && !rootOverridden {
+	landingPageEnabled := metricsPath != "/" && !rootOverridden
+	if landingPageEnabled {
 		landingConfig := t.LandingConfig
 		if !t.EnablePprof {
 			// Don't link to profiling endpoints that are not served.
@@ -437,13 +443,17 @@ func (t *Runner) newServer(metricsHandler http.Handler) (*http.Server, error) {
 			return nil, err
 		}
 		mux.Handle("/", landingPage)
-		if t.EnablePprof {
-			mux.HandleFunc("GET /debug/pprof/", pprof.Index)
-			mux.HandleFunc("GET /debug/pprof/cmdline", pprof.Cmdline)
-			mux.HandleFunc("GET /debug/pprof/profile", pprof.Profile)
-			mux.HandleFunc("GET /debug/pprof/symbol", pprof.Symbol)
-			mux.HandleFunc("GET /debug/pprof/trace", pprof.Trace)
-		}
+	}
+
+	// Without a landing page, callers may already serve pprof themselves.
+	// Even a methodless /debug/pprof/heap conflicts with GET /debug/pprof/:
+	// one matches more methods and the other matches more paths.
+	if t.EnablePprof && (landingPageEnabled || !callerPprof) {
+		mux.HandleFunc("GET /debug/pprof/", pprof.Index)
+		mux.HandleFunc("GET /debug/pprof/cmdline", pprof.Cmdline)
+		mux.HandleFunc("GET /debug/pprof/profile", pprof.Profile)
+		mux.HandleFunc("GET /debug/pprof/symbol", pprof.Symbol)
+		mux.HandleFunc("GET /debug/pprof/trace", pprof.Trace)
 	}
 
 	readHeaderTimeout := defaultReadHeaderTimeout
