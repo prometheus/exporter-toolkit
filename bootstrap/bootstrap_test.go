@@ -24,6 +24,7 @@ import (
 
 	"github.com/alecthomas/kingpin/v2"
 	"github.com/prometheus/client_golang/prometheus"
+	versioncollector "github.com/prometheus/client_golang/prometheus/collectors/version"
 	"github.com/prometheus/common/promslog"
 
 	"github.com/prometheus/exporter-toolkit/web"
@@ -128,6 +129,24 @@ func TestNewUsesProvidedRegistry(t *testing.T) {
 	}
 	if got != reg {
 		t.Fatalf("unexpected bootstrap registry: got %p, want provided registry %p", got, reg)
+	}
+}
+
+func TestNewReturnsBuildInfoRegistrationError(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	existing := versioncollector.NewCollector("test_exporter")
+	reg.MustRegister(existing)
+
+	_, err := New("test_exporter", Config{
+		App:      kingpin.New("test", ""),
+		Registry: reg,
+	})
+	var duplicate prometheus.AlreadyRegisteredError
+	if !errors.As(err, &duplicate) {
+		t.Fatalf("expected an already registered error, got %v", err)
+	}
+	if duplicate.ExistingCollector != existing {
+		t.Fatal("expected the original build info collector")
 	}
 }
 
