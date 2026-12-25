@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -190,6 +191,8 @@ func getConfig(configPath string) (*Config, error) {
 	}
 	err = yaml.UnmarshalStrict(content, c)
 	if err == nil {
+		// A header with a blank value is documented as unset.
+		maps.DeleteFunc(c.HTTPConfig.Header, func(_, v string) bool { return v == "" })
 		err = validateHeaderConfig(c.HTTPConfig.Header)
 	}
 	c.TLSConfig.SetDirectory(filepath.Dir(configPath))
