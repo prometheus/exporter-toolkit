@@ -23,7 +23,7 @@ import (
 	"net/http"
 	"net/http/pprof"
 	"os"
-	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -395,11 +395,10 @@ func (t *Runner) newServer(metricsHandler http.Handler) (*http.Server, error) {
 	metricsPath := t.MetricsPath
 	mux.Handle(metricsPath, maxRequestsHandler(metricsHandler, t.MaxRequests, t.Logger))
 
-	reserved := []string{metricsPath, healthyPattern, readyPattern}
 	rootOverridden := false
 	if t.bootstrap != nil {
 		for _, r := range t.bootstrap.routes {
-			if slices.Contains(reserved, r.pattern) {
+			if isReservedPattern(r.pattern, metricsPath) {
 				return nil, fmt.Errorf("%w: %q", errReservedPath, r.pattern)
 			}
 			if r.pattern == "/" {
@@ -455,6 +454,32 @@ func (t *Runner) newServer(metricsHandler http.Handler) (*http.Server, error) {
 		Handler:           mux,
 		ReadHeaderTimeout: readHeaderTimeout,
 	}, nil
+}
+
+// isReservedPattern reports whether a caller pattern would take a route
+// bootstrap serves itself. The pattern is compared by its path, so that a
+// method or host in front of it does not hide the conflict: ServeMux prefers
+// "GET /metrics" to "/metrics" for a GET. The metrics path is reserved for
+// every method; the probes only for GET and HEAD, the requests they answer.
+// A probe pattern with no method is allowed: ServeMux still sends GET and
+// HEAD to the probe and gives the caller only the other methods.
+func isReservedPattern(pattern, metricsPath string) bool {
+	method, rest, found := strings.Cut(strings.TrimSpace(pattern), " ")
+	if !found {
+		method, rest = "", method
+	}
+	rest = strings.TrimSpace(rest)
+	path := rest
+	if i := strings.Index(rest, "/"); i >= 0 {
+		path = rest[i:]
+	}
+	if path == metricsPath {
+		return true
+	}
+	if path == strings.TrimPrefix(healthyPattern, "GET ") || path == strings.TrimPrefix(readyPattern, "GET ") {
+		return method == http.MethodGet || method == http.MethodHead
+	}
+	return false
 }
 
 // okHandler answers liveness and readiness probes without touching the
