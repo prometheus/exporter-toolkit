@@ -325,6 +325,10 @@ func TestServerBehaviour(t *testing.T) {
 			YAMLConfigPath: "testdata/web_config_headers.good.yml",
 		},
 		{
+			Name:           `blank headers config`,
+			YAMLConfigPath: "testdata/web_config_headers_blank.good.yml",
+		},
+		{
 			Name:           `invalid X-Content-Type-Options headers config`,
 			YAMLConfigPath: "testdata/web_config_headers_content_type_options.bad.yml",
 			ExpectedError:  ErrorMap["Invalid value"],
