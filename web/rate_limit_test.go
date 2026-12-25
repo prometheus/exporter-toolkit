@@ -111,3 +111,34 @@ func TestRateLimiterKeepsItsBucket(t *testing.T) {
 		t.Error("changing the configuration refilled the token bucket")
 	}
 }
+
+// TestRateLimitConfigValidation checks that a rate_limit which cannot work
+// as written is rejected when the configuration is read, instead of
+// silently disabling the limiter instead of being reported.
+func TestRateLimitConfigValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+		wantErr bool
+	}{
+		{"negative interval", "rate_limit:\n  interval: -1s\n  burst: 1\n", true},
+		{"interval with zero burst", "rate_limit:\n  interval: 1s\n  burst: 0\n", false},
+		{"negative burst", "rate_limit:\n  interval: 1s\n  burst: -1\n", true},
+		{"valid", "rate_limit:\n  interval: 1s\n  burst: 1\n", false},
+		{"disabled", "rate_limit:\n  interval: 0s\n", false},
+		{"absent", unlimitedConfig, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configPath := filepath.Join(t.TempDir(), "web-config.yml")
+			if err := os.WriteFile(configPath, []byte(tc.content), 0o600); err != nil {
+				t.Fatalf("Unable to write config: %v", err)
+			}
+			if _, err := getConfig(configPath); (err != nil) != tc.wantErr {
+				t.Errorf("getConfig() error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if err := Validate(configPath); (err != nil) != tc.wantErr {
+				t.Errorf("Validate() error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
