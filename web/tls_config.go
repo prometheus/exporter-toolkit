@@ -175,6 +175,22 @@ type RateLimiterConfig struct {
 	Interval time.Duration `yaml:"interval"`
 }
 
+// validateRateLimiterConfig rejects a rate_limit with negative values. A
+// negative interval would reach rate.Every, which treats it as an infinite
+// rate, so the limiter would be silently disabled even though only an
+// interval of 0 is documented to disable it. A burst of 0 is left alone:
+// with an interval set it refuses every request, which existing
+// configurations rely on.
+func validateRateLimiterConfig(c RateLimiterConfig) error {
+	if c.Interval < 0 {
+		return fmt.Errorf("rate_limit interval must not be negative, got %s", c.Interval)
+	}
+	if c.Burst < 0 {
+		return fmt.Errorf("rate_limit burst must not be negative, got %d", c.Burst)
+	}
+	return nil
+}
+
 func getConfig(configPath string) (*Config, error) {
 	content, err := os.ReadFile(configPath)
 	if err != nil {
@@ -191,6 +207,9 @@ func getConfig(configPath string) (*Config, error) {
 	err = yaml.UnmarshalStrict(content, c)
 	if err == nil {
 		err = validateHeaderConfig(c.HTTPConfig.Header)
+	}
+	if err == nil {
+		err = validateRateLimiterConfig(c.RateLimiterConfig)
 	}
 	c.TLSConfig.SetDirectory(filepath.Dir(configPath))
 	return c, err
