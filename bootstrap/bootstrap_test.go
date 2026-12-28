@@ -426,7 +426,10 @@ func TestNewServerHealthEndpoints(t *testing.T) {
 // TestNewServerRejectsReservedRoutes checks a caller route can not take a route
 // bootstrap serves itself.
 func TestNewServerRejectsReservedRoutes(t *testing.T) {
-	for _, pattern := range []string{"/metrics", healthyPattern, readyPattern} {
+	for _, pattern := range []string{
+		"/metrics", healthyPattern, readyPattern,
+		"GET /metrics", "POST /metrics", "localhost/metrics", "HEAD /-/ready",
+	} {
 		tk, err := New("test_exporter", Config{
 			App:            kingpin.New("test", ""),
 			DefaultAddress: ":9100",
@@ -448,6 +451,16 @@ func TestNewServerRejectsReservedRoutes(t *testing.T) {
 		}
 		if _, err := tk.newServer(handler); !errors.Is(err, errReservedPath) {
 			t.Errorf("%s: unexpected error: got %v, want %v", pattern, err, errReservedPath)
+		}
+	}
+}
+
+// TestNewServerAllowsNeighbourRoutes checks that routes next to the reserved
+// ones, which take nothing bootstrap serves, are still accepted.
+func TestNewServerAllowsNeighbourRoutes(t *testing.T) {
+	for _, pattern := range []string{"/metrics/", "/-/healthy", "POST /-/healthy", "/-/healthy/extra", "GET /status"} {
+		if isReservedPattern(pattern, "/metrics") {
+			t.Errorf("%s: reported as reserved", pattern)
 		}
 	}
 }
