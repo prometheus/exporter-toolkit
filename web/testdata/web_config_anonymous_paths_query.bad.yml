@@ -1,0 +1,4 @@
+http_server_config:
+  anonymous_paths:
+    - /-/ready
+    - /-/healthy?probe=1
