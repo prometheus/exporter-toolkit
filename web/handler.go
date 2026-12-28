@@ -142,14 +142,14 @@ func (u *webHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if limiter := u.rateLimiter(c.RateLimiterConfig); limiter != nil && !limiter.Allow() {
-		http.Error(w, http.StatusText(http.StatusTooManyRequests), http.StatusTooManyRequests)
-		return
-	}
-
 	// Configure http headers.
 	for k, v := range c.HTTPConfig.Header {
 		w.Header().Set(k, v)
+	}
+
+	if limiter := u.rateLimiter(c.RateLimiterConfig); limiter != nil && !limiter.Allow() {
+		http.Error(w, http.StatusText(http.StatusTooManyRequests), http.StatusTooManyRequests)
+		return
 	}
 
 	if len(c.Users) == 0 {
