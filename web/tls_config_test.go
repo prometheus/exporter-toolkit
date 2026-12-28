@@ -964,3 +964,30 @@ func TestVerifyPeerCertificateHandshakeWithoutClientCert(t *testing.T) {
 		t.Fatalf("unexpected server error: %v", r.err)
 	}
 }
+
+func TestConfigToTLSConfigVersionRange(t *testing.T) {
+	base := func(minV, maxV TLSVersion) *TLSConfig {
+		return &TLSConfig{
+			TLSCertPath: "testdata/server.crt",
+			TLSKeyPath:  "testdata/server.key",
+			MinVersion:  minV,
+			MaxVersion:  maxV,
+		}
+	}
+	if _, err := ConfigToTLSConfig(base(tls.VersionTLS13, tls.VersionTLS12)); err == nil {
+		t.Fatal("expected error for min_version greater than max_version, got nil")
+	} else if !strings.Contains(err.Error(), "min_version") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for _, tc := range []struct{ minV, maxV TLSVersion }{
+		{tls.VersionTLS12, tls.VersionTLS12},
+		{tls.VersionTLS12, tls.VersionTLS13},
+		{0, tls.VersionTLS12},
+		{tls.VersionTLS13, 0},
+		{0, 0},
+	} {
+		if _, err := ConfigToTLSConfig(base(tc.minV, tc.maxV)); err != nil {
+			t.Fatalf("min=%#x max=%#x: unexpected error: %v", tc.minV, tc.maxV, err)
+		}
+	}
+}
