@@ -21,6 +21,7 @@ import (
 	"bytes"
 	_ "embed"
 	"net/http"
+	"net/url"
 	"strings"
 	"text/template"
 )
@@ -107,10 +108,17 @@ func NewLandingPage(c LandingConfig) (*LandingPageHandler, error) {
 	if c.Profiling == "" {
 		c.Profiling = "true"
 	}
-	// Strip leading '/' from Links if present
+	// Resolve relative link addresses against the route prefix, leaving
+	// absolute URLs such as "https://example.com/" untouched. Work on a copy
+	// so that the caller's slice is not modified.
+	links := make([]LandingLinks, len(c.Links))
 	for i, link := range c.Links {
-		c.Links[i].Address = strings.TrimPrefix(link.Address, "/")
+		if !isAbsoluteURL(link.Address) {
+			link.Address = c.RoutePrefix + strings.TrimPrefix(link.Address, "/")
+		}
+		links[i] = link
 	}
+	c.Links = links
 	t := template.Must(template.New("landing page").Parse(landingPagehtmlContent))
 
 	buf.Reset()
@@ -122,6 +130,16 @@ func NewLandingPage(c LandingConfig) (*LandingPageHandler, error) {
 		landingPage: buf.Bytes(),
 		routePrefix: c.RoutePrefix,
 	}, nil
+}
+
+// isAbsoluteURL reports whether address points outside the exporter, either
+// with a scheme ("https://example.com/") or scheme-relative ("//example.com/").
+func isAbsoluteURL(address string) bool {
+	if strings.HasPrefix(address, "//") {
+		return true
+	}
+	u, err := url.Parse(address)
+	return err == nil && u.IsAbs()
 }
 
 func (h *LandingPageHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
