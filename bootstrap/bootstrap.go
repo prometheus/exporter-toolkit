@@ -297,7 +297,9 @@ func New(name string, c Config, options ...RunnerOption) (*Runner, error) {
 		return nil, ErrInvalidName
 	}
 
-	t.Registry.MustRegister(versioncollector.NewCollector(t.name))
+	if err := t.Registry.Register(versioncollector.NewCollector(t.name)); err != nil {
+		return nil, fmt.Errorf("register build info collector: %w", err)
+	}
 	app.Version(version.Print(t.name))
 
 	return t, nil
