@@ -1,0 +1,5 @@
+http_server_config:
+  headers:
+    X-Frame-Options: ""
+    Strict-Transport-Security: ""
+    X-Content-Type-Options: nosniff

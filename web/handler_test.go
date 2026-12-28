@@ -17,6 +17,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -237,6 +238,31 @@ func TestHTTPHeaders(t *testing.T) {
 		if got := r.Header.Get(k); got != v {
 			t.Fatalf("unexpected %s header value, expected %q, got %q", k, v, got)
 		}
+	}
+}
+
+// TestBlankHTTPHeaders validates that a header configured with a blank value
+// is accepted and left unset, as documented.
+func TestBlankHTTPHeaders(t *testing.T) {
+	h := &webHandler{
+		tlsConfigPath: "testdata/web_config_headers_blank.good.yml",
+		logger:        testlogger,
+		handler:       http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
+		cache:         newCache(),
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("got status %d, expected %d", rec.Code, http.StatusOK)
+	}
+	for _, k := range []string{"X-Frame-Options", "Strict-Transport-Security"} {
+		if v, ok := rec.Header()[k]; ok {
+			t.Fatalf("expected %s to be unset, got %q", k, v)
+		}
+	}
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("unexpected X-Content-Type-Options header value, expected %q, got %q", "nosniff", got)
 	}
 }
 
