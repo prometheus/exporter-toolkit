@@ -226,6 +226,10 @@ func ConfigToTLSConfig(c *TLSConfig) (*tls.Config, error) {
 		return nil, err
 	}
 
+	if c.MinVersion != 0 && c.MaxVersion != 0 && c.MinVersion > c.MaxVersion {
+		return nil, errors.New("min_version must not be greater than max_version")
+	}
+
 	loadCert := func() (*tls.Certificate, error) {
 		var certData, keyData []byte
 		var err error
