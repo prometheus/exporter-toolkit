@@ -574,23 +574,75 @@ func TestNewServerPprofWithoutLandingPage(t *testing.T) {
 }
 
 // TestNewServerCallerPprof checks that callers which override "/" can keep
-// serving pprof themselves, as they had to before it was always registered.
+// serving pprof themselves, as they had to before it was always registered,
+// without suppressing the built-in endpoints that do not conflict.
 func TestNewServerCallerPprof(t *testing.T) {
-	for _, pattern := range []string{"/debug/pprof/heap", "/debug/pprof/cmdline", "GET /debug/pprof/"} {
-		t.Run(pattern, func(t *testing.T) {
+	for _, tc := range []struct {
+		pattern       string
+		wantOwnPath   string
+		wantBuiltin   []string
+		wantNotServed string
+	}{
+		{
+			pattern:       "/debug/pprof/heap",
+			wantOwnPath:   "/debug/pprof/heap",
+			wantBuiltin:   []string{"/debug/pprof/cmdline", "/debug/pprof/symbol"},
+			wantNotServed: "/debug/pprof/",
+		},
+		{
+			pattern:       "/debug/pprof/cmdline",
+			wantOwnPath:   "/debug/pprof/cmdline",
+			wantBuiltin:   []string{"/debug/pprof/symbol"},
+			wantNotServed: "/debug/pprof/",
+		},
+		{
+			pattern:     "GET /debug/pprof/heap",
+			wantOwnPath: "/debug/pprof/heap",
+			wantBuiltin: []string{"/debug/pprof/", "/debug/pprof/cmdline", "/debug/pprof/symbol"},
+		},
+		{
+			pattern:     "GET /debug/pprof/cmdline",
+			wantOwnPath: "/debug/pprof/cmdline",
+			wantBuiltin: []string{"/debug/pprof/", "/debug/pprof/symbol"},
+		},
+		{
+			pattern:     "GET /debug/pprof/",
+			wantOwnPath: "/debug/pprof/",
+			wantBuiltin: []string{"/debug/pprof/cmdline", "/debug/pprof/symbol"},
+		},
+	} {
+		t.Run(tc.pattern, func(t *testing.T) {
 			server := runnerForFactory(t, func(b *Bootstrap) (http.Handler, error) {
 				b.HandleFunc("/", http.NotFound)
-				b.HandleFunc(pattern, func(w http.ResponseWriter, _ *http.Request) {
+				b.HandleFunc(tc.pattern, func(w http.ResponseWriter, _ *http.Request) {
 					_, _ = w.Write([]byte("caller pprof"))
 				})
 				return http.NotFoundHandler(), nil
 			})
 
-			path := strings.TrimPrefix(pattern, "GET ")
 			rec := httptest.NewRecorder()
-			server.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			server.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.wantOwnPath, nil))
 			if got := rec.Body.String(); got != "caller pprof" {
-				t.Errorf("GET %s: got body %q, want %q", path, got, "caller pprof")
+				t.Errorf("GET %s: got body %q, want %q", tc.wantOwnPath, got, "caller pprof")
+			}
+
+			for _, path := range tc.wantBuiltin {
+				rec := httptest.NewRecorder()
+				server.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+				if rec.Code != http.StatusOK {
+					t.Errorf("GET %s: got %d, want %d", path, rec.Code, http.StatusOK)
+				}
+				if got := rec.Body.String(); got == "caller pprof" {
+					t.Errorf("GET %s: got caller handler, want built-in pprof handler", path)
+				}
+			}
+
+			if tc.wantNotServed != "" {
+				rec := httptest.NewRecorder()
+				server.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.wantNotServed, nil))
+				if rec.Code != http.StatusNotFound {
+					t.Errorf("GET %s: got %d, want %d", tc.wantNotServed, rec.Code, http.StatusNotFound)
+				}
 			}
 		})
 	}

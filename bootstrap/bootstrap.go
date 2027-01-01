@@ -398,7 +398,7 @@ func (t *Runner) newServer(metricsHandler http.Handler) (*http.Server, error) {
 
 	reserved := []string{metricsPath, healthyPattern, readyPattern}
 	rootOverridden := false
-	callerPprof := false
+	callerPaths := map[string]bool{}
 	if t.bootstrap != nil {
 		for _, r := range t.bootstrap.routes {
 			if slices.Contains(reserved, r.pattern) {
@@ -407,9 +407,7 @@ func (t *Runner) newServer(metricsHandler http.Handler) (*http.Server, error) {
 			if r.pattern == "/" {
 				rootOverridden = true
 			}
-			if strings.Contains(r.pattern, "/debug/pprof/") {
-				callerPprof = true
-			}
+			callerPaths[patternPath(r.pattern)] = true
 			mux.Handle(r.pattern, r.handler)
 		}
 	}
@@ -445,15 +443,29 @@ func (t *Runner) newServer(metricsHandler http.Handler) (*http.Server, error) {
 		mux.Handle("/", landingPage)
 	}
 
-	// Without a landing page, callers may already serve pprof themselves.
-	// Even a methodless /debug/pprof/heap conflicts with GET /debug/pprof/:
-	// one matches more methods and the other matches more paths.
-	if t.EnablePprof && (landingPageEnabled || !callerPprof) {
-		mux.HandleFunc("GET /debug/pprof/", pprof.Index)
-		mux.HandleFunc("GET /debug/pprof/cmdline", pprof.Cmdline)
-		mux.HandleFunc("GET /debug/pprof/profile", pprof.Profile)
-		mux.HandleFunc("GET /debug/pprof/symbol", pprof.Symbol)
-		mux.HandleFunc("GET /debug/pprof/trace", pprof.Trace)
+	// Callers may already serve pprof themselves. Register each endpoint
+	// separately so one caller route only suppresses the patterns it actually
+	// conflicts with. For example, a methodless /debug/pprof/heap conflicts
+	// with GET /debug/pprof/ (more methods vs. more specific path), while the
+	// exact endpoints below still do not conflict and stay available.
+	if t.EnablePprof {
+		for _, r := range []struct {
+			pattern string
+			handler http.HandlerFunc
+		}{
+			{"GET /debug/pprof/", pprof.Index},
+			{"GET /debug/pprof/cmdline", pprof.Cmdline},
+			{"GET /debug/pprof/profile", pprof.Profile},
+			{"GET /debug/pprof/symbol", pprof.Symbol},
+			{"GET /debug/pprof/trace", pprof.Trace},
+		} {
+			// A caller route for the same path keeps ownership of that path;
+			// registering the GET-specific built-in would otherwise shadow it.
+			if callerPaths[patternPath(r.pattern)] {
+				continue
+			}
+			tryHandleFunc(mux, r.pattern, r.handler)
+		}
 	}
 
 	readHeaderTimeout := defaultReadHeaderTimeout
@@ -465,6 +477,35 @@ func (t *Runner) newServer(metricsHandler http.Handler) (*http.Server, error) {
 		Handler:           mux,
 		ReadHeaderTimeout: readHeaderTimeout,
 	}, nil
+}
+
+// patternPath returns the path portion of a ServeMux pattern, dropping any
+// method and host prefix.
+func patternPath(pattern string) string {
+	fields := strings.Fields(pattern)
+	if len(fields) == 0 {
+		return ""
+	}
+	p := fields[len(fields)-1]
+	if !strings.HasPrefix(p, "/") {
+		if i := strings.IndexByte(p, '/'); i >= 0 {
+			p = p[i:]
+		}
+	}
+	return p
+}
+
+// tryHandleFunc registers pattern unless it conflicts with an existing route
+// on mux. ServeMux panics before modifying its routes when patterns conflict,
+// so recovering here leaves the caller's route in place and reports false.
+func tryHandleFunc(mux *http.ServeMux, pattern string, handler http.HandlerFunc) (ok bool) {
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	mux.HandleFunc(pattern, handler)
+	return true
 }
 
 // okHandler answers liveness and readiness probes without touching the
